@@ -1,0 +1,15 @@
+name = "ilink-bot-gateway"
+main = "src/index.js"
+compatibility_date = "2026-07-21"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[secrets]
+required = ["API_AUTH_TOKEN", "ILINK_BOT_TOKEN", "ILINK_USER_ID", "ILINK_CONTEXT_TOKEN"]

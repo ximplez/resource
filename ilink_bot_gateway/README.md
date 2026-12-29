@@ -18,7 +18,7 @@ Auto-wxread 取得二维码并在本地解码
 | wxread 直连腾讯 | 单个调用方实现最短 | Actions 持有机器人凭证，后续其他项目需要各自维护协议和绑定信息 |
 | 独立微信 Worker（采用） | 机器人凭证集中保管，调用方无需了解腾讯协议，两个通道可独立停用 | 增加一次 HTTP 调用和一个部署单元，需要验证 Cloudflare 到 iLink 的实际可达性 |
 
-现有 [飞书路由](../feishu_bot_gateway/src/index.js) 和 [onepanel 的服务绑定](../onepanel_worker/wrangler.toml) 保持不变。暂不引入统一网关、共享消息模型、数据库或定时保活。
+现有 [飞书路由](../feishu_bot_gateway/src/index.js) 和 [onepanel 的服务绑定](../onepanel_worker/wrangler.toml) 保持不变。发送通道保持独立。管理状态的持久化方案见 ADR 002。
 
 ## wxread 负责发送时机
 
@@ -52,14 +52,31 @@ Auto-wxread 取得二维码并在本地解码
 
 ## 凭证与恢复
 
-- 通过本机工具完成本人扫码绑定，用户先向机器人发一条消息取得上下文。只允许向绑定本人发送。将绑定返回的地址限定到腾讯官方服务域名，当前固定使用本人绑定返回的 ilinkai.weixin.qq.com，其他主机须先核实并调整 src/ilink.js。将 `ILINK_BOT_TOKEN`、`ILINK_USER_ID`、`ILINK_CONTEXT_TOKEN` 和独立 `API_AUTH_TOKEN` 放入 Worker Secrets，不复用飞书令牌。
+- 通过本机工具完成本人扫码绑定，用户先向机器人发一条消息取得上下文。只允许向绑定本人发送。初始主机为 ilinkai.weixin.qq.com，重新绑定时只允许腾讯 weixin.qq.com 的 HTTPS 子域名。将 `ILINK_BOT_TOKEN`、`ILINK_USER_ID`、`ILINK_CONTEXT_TOKEN` 和独立 `API_AUTH_TOKEN` 放入 Worker Secrets，不复用飞书令牌。
 - Actions 新增独立的 `ILINK_GATEWAY_URL` 变量与 `ILINK_GATEWAY_TOKEN` Secret。工作流仅在地址已配置时注入密钥，删除地址即可停用。程序收到不完整的配置时告警并跳过。无需更改 `NOTIFICATION_CONFIG_JSON`。微信调用日志只记录阶段、状态和错误码，不记录登录链接、消息体、凭证或上游原始报错。
-- 腾讯未承诺固定的主动推送窗口。首次绑定后未交互时实测被拒，交互后成功打开确认页。不能据此推断长期可用。遇到持续拒收时，用户向机器人发消息，由本机工具取回本人最新上下文并更新 Secret，必要时重新绑定。首版不会自动读取用户消息或续期。
+- 腾讯未承诺固定的主动推送窗口。首次绑定后未交互时实测被拒，交互后成功打开确认页。不能据此推断长期可用。遇到持续拒收时，用户向机器人发消息，在管理页刷新会话，必要时重新绑定。网关不会自动读取用户消息或续期。
 - 若实际需求是隔几天仍可随时索取最新链接，再单独评估用户发送「登录」后按需回复。届时需处理入站游标、本人校验、活动登录会话的更新与失效，避免把过期链接发给用户。一次 24 小时复测无法替代这些设计。
+
+## ADR 002 · 本人管理页面
+
+入口为 [iLink 微信通知管理](https://ilink-admin.ximplez.com/)。使用 Cloudflare Access 邮箱验证码登录，仅开放给配置的本人邮箱。关闭页面不会解除微信绑定。
+
+- **刷新会话**。先向机器人发一条消息，再点击刷新。只在主动刷新时调用 getupdates，读取本人消息的最新会话上下文，不保存消息正文。最近读取时间来自消息本身，不代表实时在线状态。
+- **重新绑定**。点击「绑定微信」后获取一次性入口。可以扫码，也可以在微信内打开或复制同一条腾讯链接。不要将链接转发给他人。微信确认后回到原页面，如提示 PIN 则在页面输入。新用户 ID 与原绑定不符时拒绝切换。腾讯侧可能会使旧凭证失效。
+- **切换**。用本人微信给新机器人发消息并刷新会话。网关取得新上下文后才替换本地发送凭证。取消新绑定只删除待切换记录，不撤销微信侧授权。若二维码过期，在管理页面重新获取。
+- **测试**。点击「发送测试」并确认后只向本人发送一条固定文字。实际送达以手机为准。更新状态和登录管理页均不会触发微信推送。
+
+### 边界与存储
+
+1. 在 Cloudflare Access 建立覆盖整个管理主机的 self-hosted 应用，仅允许绑定人邮箱和一次性验证码。配置为 8 小时会话。域名与 Access 应用由 Cloudflare 管理面维护，部署代码不会替你创建它们。禁止为管理主机配置 Bypass。
+2. Worker 只在指定主机提供管理页及 /api/*，对每个请求校验 Access JWT 的签名、签发者、受众、有效期和邮箱。管理写入仅允许同源 JSON 请求。公开 workers.dev 上仅有 /health 和 /send，发送密钥不能管理绑定。
+3. 签名密钥集由 src/access.js 指定的 Access 团队域名提供，ACCESS_AUD 对应该应用。ADMIN_EMAIL 与 Access 策略保持一致，VAULT_KEY 是 32 字节随机密钥的标准 Base64。两项均为独立 Secret。
+4. 选择单个 SQLite Durable Object 存储当前凭证、待切换凭证、短期扫码状态和最后一次推送结果。相比多地缓存的 KV，能在刷新后立即读取新会话。管理操作互斥，等待扫码时不锁定普通发送。敏感记录用 AES-GCM 加密，扫码 PIN 只在请求中使用。关闭子请求跟踪，避免记录腾讯轮询的 URL 参数。
+5. 初始 Secret 只在没有持久化凭证时使用。切换后不能靠更改初始 Secret 覆盖活动凭证。禁止直接更换 VAULT_KEY，已有加密数据会无法读取。密钥轮换必须先完成新旧密钥迁移。回退 Worker 代码不会回退存储内容。首次引入 Durable Object 后，如需停用管理，优先关闭 Access 入口并保留类和迁移。
 
 ## 部署、验收与回滚
 
 1. 在本目录运行 `npm ci`、`npm test` 和 `npm run check`。测试使用模拟上游，预检不发布。
-2. 首次部署时使用 `npm run deploy -- --secrets-file <受保护的本地 JSON 文件>`。文件只包含上面四个同名字符串键，保存在仓库外，限制为本人可读，使用后删除。后续保留已有密钥的部署可直接使用 `npm run deploy`。更新单项凭证可通过 `npx wrangler secret put ILINK_CONTEXT_TOKEN` 交互输入，注意该操作发布新版本。
+2. 首次部署时使用 `npm run deploy -- --secrets-file <受保护的本地 JSON 文件>`。文件包含 API_AUTH_TOKEN、ILINK_BOT_TOKEN、ILINK_USER_ID、ILINK_CONTEXT_TOKEN、ADMIN_EMAIL 和 VAULT_KEY 六个同名字符串键，保存在仓库外，限制为本人可读，使用后删除。后续保留已有密钥的部署可直接使用 `npm run deploy`。管理页面刷新会话无需重新部署。
 3. 验证健康检查、未授权请求返回 401，鉴权正确的空文本返回 400。向本人发送一条测试文字并核对收件。确认 wxread 的 release 已更新后再启用调用方配置。
 4. 回滚时先移除调用方地址，必要时回退 Worker 版本。无需迁移飞书数据。更新或撤销凭证时单独核对绑定及授权状态。

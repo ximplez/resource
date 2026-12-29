@@ -11,5 +11,9 @@
   },
   "devDependencies": {
     "wrangler": "4.113.0"
+  },
+  "dependencies": {
+    "jose": "^6.3.1",
+    "qrcode-generator": "^2.0.4"
   }
 }

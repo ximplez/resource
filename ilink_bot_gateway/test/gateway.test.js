@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
 
+import { Account } from "../src/account.js";
+
 const env = {
+  CHANNEL: { getByName: () => new Account({get() {}, put() {}}, env) },
   API_AUTH_TOKEN: "gateway",
   ILINK_BOT_TOKEN: "bot-secret",
   ILINK_CONTEXT_TOKEN: "session",

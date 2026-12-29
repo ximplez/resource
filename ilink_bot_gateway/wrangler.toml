@@ -1,5 +1,5 @@
 name = "ilink-bot-gateway"
-main = "src/index.js"
+main = "src/entry.js"
 compatibility_date = "2026-07-21"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
@@ -8,8 +8,20 @@ preview_urls = false
 [observability]
 enabled = true
 
+# 扫码轮询 URL 包含一次性参数，不采集子请求跟踪。
 [observability.traces]
-enabled = true
+enabled = false
+
+[vars]
+ACCESS_AUD = "699d399f3870f988a88ac4b6a0f98cf188529ca5cc2de6324ba8a73d3af16dc8"
+
+[[durable_objects.bindings]]
+name = "CHANNEL"
+class_name = "WeChatChannel"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WeChatChannel"]
 
 [secrets]
-required = ["API_AUTH_TOKEN", "ILINK_BOT_TOKEN", "ILINK_USER_ID", "ILINK_CONTEXT_TOKEN"]
+required = ["API_AUTH_TOKEN", "ILINK_BOT_TOKEN", "ILINK_USER_ID", "ILINK_CONTEXT_TOKEN", "VAULT_KEY", "ADMIN_EMAIL"]

@@ -1,5 +1,6 @@
+import { page } from "./page.js";
 import { timingSafeEqual } from "node:crypto";
-import { sendText } from "./ilink.js";
+import { adminHost, isOwner } from "./access.js";
 
 const encoder = new TextEncoder();
 
@@ -31,7 +32,11 @@ async function readText(request) {
 
 export default {
   async fetch(request, env) {
-    const path = new URL(request.url).pathname;
+    const { hostname, pathname: path } = new URL(request.url);
+    if (hostname === adminHost) {
+      if (!(await isOwner(request, env))) return reject(403, "forbidden");
+      return admin(request, env, path);
+    }
     if (request.method === "GET" && path === "/health") {
       return Response.json({ service: "ilink-bot-gateway", status: "ok" });
     }
@@ -43,6 +48,51 @@ export default {
     const [type] = (request.headers.get("Content-Type") || "").split(";");
     if (type.trim().toLowerCase() !== "application/json") return reject(415, "unsupported_media_type");
     const text = await readText(request).catch(() => reject(400, "invalid_request"));
-    return typeof text === "string" ? sendText(env, text) : text;
+    if (typeof text !== "string") return text;
+    try {
+      return await env.CHANNEL.getByName("owner").deliver(text);
+    } catch {
+      return Response.json({ status: "unknown", code: "delivery_unknown" }, { status: 502 });
+    }
   },
 };
+
+async function admin(request, env, path) {
+  const channel = env.CHANNEL.getByName("owner");
+  const headers = {
+    "Cache-Control": "private, no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+  };
+  if (request.method === "GET" && path === "/") {
+    const nonce = crypto.randomUUID();
+    headers["Content-Type"] = "text/html; charset=utf-8";
+    headers["Content-Security-Policy"] =
+      "default-src 'none'; script-src 'nonce-" +
+      nonce +
+      "'; style-src 'nonce-" +
+      nonce +
+      "'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+    return new Response(page(nonce), { headers });
+  }
+  try {
+    if (request.method === "GET" && path === "/api/status") {
+      return Response.json(await channel.status(), { headers });
+    }
+    const match = /^\/api\/(start|poll|refresh|test|cancel)$/.exec(path);
+    if (!match || request.method !== "POST") return reject(404, "not_found");
+    if (
+      request.headers.get("Origin") !== "https://" + adminHost ||
+      request.headers.get("Content-Type") !== "application/json" ||
+      request.headers.get("X-ILink-Admin") !== "1"
+    )
+      return reject(403, "forbidden");
+    const input = await request.json().catch(() => null);
+    if (!input || typeof input !== "object") return reject(400, "invalid_request");
+    const result = await channel.manage(match[1], { id: input.id, pin: input.pin });
+    return Response.json(result, { headers });
+  } catch {
+    return Response.json({ state: "failed" }, { status: 502, headers });
+  }
+}

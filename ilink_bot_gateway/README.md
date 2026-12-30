@@ -42,13 +42,13 @@ Auto-wxread 取得二维码并在本地解码
 
 | HTTP | 返回示例 | 调用方处理 |
 | --- | --- | --- |
-| 200 | `{"status":"accepted"}` | 上游返回成功码或有效消息 ID 且无失败码，仅表示接口受理 |
+| 200 | `{"status":"accepted"}` | 上游 HTTP 200 且返回成功码、有效消息 ID 或空对象，仅表示接口受理 |
 | 400 / 401 / 413 / 415 | `{"status":"rejected","code":"invalid_request"}` | 分别修正参数、鉴权、大小、类型，未向腾讯提交 |
 | 503 | `{"status":"unavailable","code":"not_configured"}` | 缺少必要绑定配置，检查配置 |
 | 502 | `{"status":"rejected","code":"upstream_rejected","upstreamCode":-2}` | 腾讯明确返回非零 ret 或 errcode。记录错误码，不据此推定令牌过期 |
 | 502 / 504 | `{"status":"unknown","code":"delivery_unknown"}` | 响应无明确结果、连接中断或超时，可能已经送达，不自动重发 |
 
-失败码优先于成功信号。仅 HTTP 200、无结果字段的空对象不能证明受理。实测曾收到未带 ret 和 errcode 的响应且手机实际收到消息，故需检查可选的 message_id。任何响应都不能替代手机收件确认。调用端记录结果时应分开记录飞书和微信，不把尝试发送写成已送达。
+失败码优先于成功信号。按[腾讯 SDK 发送测试](https://github.com/Tencent/openclaw-weixin/blob/ffc7ae1686e84da944579af37f4fbef522183688/src/api/api.test.ts#L193-L216)识别空 JSON 对象和数字型消息 ID。数字 ID 仅用于判断是否存在。空响应体、无法解析的内容和无可识别结果的其他对象仍按未知处理。任何响应都不能替代手机收件确认。调用端记录结果时应分开记录飞书和微信，不把尝试发送写成已送达。
 
 ## 凭证与恢复
 

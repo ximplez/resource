@@ -22,7 +22,7 @@ export async function apiPost(base, path, body, token, signal = AbortSignal.time
     headers,
     body: JSON.stringify(body),
   });
-  if (!response.ok) throw Error("upstream unavailable");
+  if (!response.ok || (path === "sendmessage" && response.status !== 200)) throw Error("upstream unavailable");
   return response.json();
 }
 
@@ -56,8 +56,11 @@ export async function sendText(account, user, text) {
       );
     }
     if (codes.some((v) => v !== 0)) return unknown();
-    if (!codes.length && !(typeof data?.message_id === "string" && data.message_id.trim()))
-      return unknown();
+    // 腾讯 SDK 允许空 JSON 对象。数字 ID 可能超过安全整数范围，只判断存在，不保存或转发。
+    const emptyAck = data && typeof data === "object" && !Array.isArray(data) && Object.keys(data).length === 0;
+    const id = data?.message_id;
+    const hasId = (typeof id === "string" && id.trim()) || (Number.isInteger(id) && id > 0);
+    if (!codes.length && !emptyAck && !hasId) return unknown();
     return Response.json({ status: "accepted" });
   } catch (error) {
     // 已提交的请求可能实际送达，不自动重发，不暴露上游错误正文。

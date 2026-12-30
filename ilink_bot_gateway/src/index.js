@@ -31,6 +31,16 @@ async function readText(request) {
 }
 
 export default {
+  async scheduled(_event, env) {
+    try {
+      const result = await env.CHANNEL.getByName("owner").tick();
+      if (result) console.log("iLink reminder", result);
+    } catch {
+      // 定时任务不记录上游响应、消息正文或凭证。
+      throw Error("iLink reminder sync failed");
+    }
+  },
+
   async fetch(request, env) {
     const { hostname, pathname: path } = new URL(request.url);
     if (hostname === adminHost) {

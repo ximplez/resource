@@ -290,6 +290,14 @@ export function page(nonce) {
                 <dd id="inbound">—</dd>
               </div>
               <div>
+                <dt>最近同步</dt>
+                <dd id="sync">—</dd>
+              </div>
+              <div>
+                <dt>下次保活提醒</dt>
+                <dd id="reminder">—</dd>
+              </div>
+              <div>
                 <dt>最近推送</dt>
                 <dd id="delivery">—</dd>
               </div>
@@ -300,7 +308,7 @@ export function page(nonce) {
               </nav>
               <button id="reload">更新状态</button>
             </div>
-            <p id="msg" role="status">先给机器人发一条微信，再点「刷新会话」。</p>
+            <p id="msg" role="status">本人消息自动同步。发信后第 20 至 23 小时每小时提醒一次，回复后重新计时。</p>
           </section>
           <aside>
             <div class="row">
@@ -340,7 +348,7 @@ export function page(nonce) {
           const labels = { accepted: "网关已受理", rejected: "被拒绝", unknown: "结果未知" };
           const hints = {
             updated: "已读取本人消息并更新会话。",
-            no_update: "未读到新消息。请先给机器人发一条微信，再刷新会话。",
+            no_update: "没有更新的消息，请核对最近一次本人消息的时间。",
             accepted: "网关已受理，请在微信确认是否收到。",
             rejected: "微信拒绝了请求。请先刷新会话，仍失败时再重新绑定。",
             unknown: "无法确认投递结果，请先在微信查看。",
@@ -386,6 +394,10 @@ export function page(nonce) {
               ? hints.pending
               : "仅向本人发送。绑定状态不代表消息一定送达。";
             $("inbound").textContent = s.lastInbound ? time(s.lastInbound) : "暂无记录";
+            $("sync").textContent = s.lastSync ? time(s.lastSync) : "等待同步";
+            $("reminder").textContent = s.nextReminder
+              ? time(s.nextReminder) + (s.nextReminder <= Date.now() ? " · 待核对" : "")
+              : "等待本人新消息";
             const last = s.lastSend;
             $("delivery").textContent = last ? labels[last.status] + " · " + time(last.at) : "暂无记录";
             $("bindTitle").textContent = pending ? "新绑定待生效" : "重新绑定微信";

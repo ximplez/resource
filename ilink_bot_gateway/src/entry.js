@@ -9,6 +9,10 @@ export class WeChatChannel extends DurableObject {
     this.account = new Account(ctx.storage.kv, env);
   }
 
+  tick() {
+    return this.account.tick();
+  }
+
   status() {
     return this.account.status();
   }

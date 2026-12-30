@@ -2,6 +2,8 @@ import qrCode from "qrcode-generator";
 import { apiPost, apiRoot, applicationHeaders, sendText } from "./ilink.js";
 
 const encoder = new TextEncoder();
+const hour = 3_600_000;
+const syncInterval = 15 * 60_000;
 const qrLifetime = 5 * 60_000;
 
 function trustedHost(base) {
@@ -48,10 +50,51 @@ export class Account {
     return { base: apiRoot, token: this.env.ILINK_BOT_TOKEN, context: this.env.ILINK_CONTEXT_TOKEN };
   }
 
+  // 锚定用户发信时间。延迟触发只取当前时段，已尝试过的时段不会重发。
+  nextReminder(now = Date.now()) {
+    const inbound = this.kv.get("inbound");
+    if (!inbound) return null;
+    const elapsed = Math.floor((now - inbound) / hour);
+    const slot = Math.max(20, elapsed, (this.kv.get("reminderHour") ?? 19) + 1);
+    return slot < 24 ? inbound + slot * hour : null;
+  }
+
+  async tick() {
+    if (this.checking || this.busy) return;
+    const now = Date.now();
+    const due = this.nextReminder(now);
+    const lastSync = this.kv.get("lastSync");
+    if ((due === null || due > now) && lastSync && now - lastSync < syncInterval) return;
+
+    this.checking = true;
+    try {
+      // 发送前必须确认没有更新的本人消息。后台同步只使用当前生效的绑定。
+      const { state } = await this.refresh(true);
+      if (state === "rejected") throw Error("iLink sync rejected");
+      const at = Date.now();
+      const next = this.nextReminder(at);
+      if (next === null || at < next) return { state, next };
+      const slot = (next - this.kv.get("inbound")) / hour;
+      // 在外部调用前持久化占位。即使响应丢失，也不能重复打扰用户。
+      this.kv.put("reminderHour", slot);
+      const text = `### 微信通知保活提醒
+
+距离上次互动满 24 小时还剩约 **${24 - slot} 小时**。
+
+请直接回复「1」或任意消息，收到后将重新计时。无需手动刷新。`;
+      const response = await this.deliver(text);
+      return { state: (await response.json()).status, slot, next: this.nextReminder() };
+    } finally {
+      this.checking = false;
+    }
+  }
+
   status() {
     return {
       source: this.kv.get("inbound") ? "updated" : "initial",
       pending: !!this.kv.get("pending"),
+      nextReminder: this.nextReminder(),
+      lastSync: this.kv.get("lastSync") ?? null,
       lastInbound: this.kv.get("inbound") ?? null,
       lastSend: this.kv.get("delivery") ?? null,
     };
@@ -76,6 +119,7 @@ export class Account {
         case "poll":
           return await this.poll(body);
         case "refresh":
+          if (this.checking) return { state: "busy" };
           return await this.refresh();
         case "cancel":
           this.kv.delete("challenge");
@@ -166,8 +210,8 @@ export class Account {
     return { state: "pending" };
   }
 
-  async refresh() {
-    const pending = this.kv.get("pending");
+  async refresh(background = false) {
+    const pending = !background && this.kv.get("pending");
     const account = pending
       ? await vault(this.env.VAULT_KEY, "pending", pending, true)
       : await this.active();
@@ -176,27 +220,41 @@ export class Account {
       "getupdates",
       { get_updates_buf: account.cursor || "" },
       account.token,
+      // 腾讯长轮询通常等待 35 秒，后台留出网络往返时间。
+      AbortSignal.timeout(background ? 45_000 : 35_000),
     );
     if (data.ret || data.errcode) return { state: "rejected" };
+    if (!Array.isArray(data.msgs) && !data.get_updates_buf && data.ret !== 0) {
+      throw Error("invalid iLink sync response");
+    }
     const since = pending ? account.since : this.kv.get("inbound") || 0;
-    const latest = (data.msgs ?? [])
+    const messages = (data.msgs ?? [])
       .filter(
         (m) =>
           m.from_user_id === this.env.ILINK_USER_ID &&
+          (m.message_type == null || m.message_type === 1) &&
           !m.group_id &&
-          m.context_token &&
+          (m.context_token || (!pending && m.message_type === 1)) &&
           Number.isSafeInteger(m.create_time_ms) &&
           m.create_time_ms > since,
       )
-      .sort((a, b) => b.create_time_ms - a.create_time_ms)[0];
-    if (data.get_updates_buf) account.cursor = data.get_updates_buf;
-    if (latest) account.context = latest.context_token;
+      .sort((a, b) => b.create_time_ms - a.create_time_ms);
+    const latest = messages[0];
+    // 有些事件没有会话令牌，计时取最新本人消息，推送使用最近可用的令牌。
+    const context = messages.find((m) => m.context_token)?.context_token;
+    const cursorChanged = data.get_updates_buf && data.get_updates_buf !== account.cursor;
+    if (cursorChanged) account.cursor = data.get_updates_buf;
+    if (context) account.context = context;
     const slot = pending && !latest ? "pending" : "active";
-    this.kv.put(slot, await vault(this.env.VAULT_KEY, slot, account));
+    if (context || cursorChanged) this.kv.put(slot, await vault(this.env.VAULT_KEY, slot, account));
+    if (!pending || latest) this.kv.put("lastSync", Date.now());
     if (!latest) return { state: "no_update" };
     this.kv.put("inbound", latest.create_time_ms);
-    this.kv.delete("pending");
-    this.kv.delete("challenge");
+    this.kv.delete("reminderHour");
+    if (pending) {
+      this.kv.delete("pending");
+      this.kv.delete("challenge");
+    }
     return { state: "updated" };
   }
 }

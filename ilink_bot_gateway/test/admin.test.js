@@ -143,3 +143,126 @@ test("错号、过期和不可信跳转不会改变原有发送凭证", async (t
     assert.equal((await session.active()).token, env.ILINK_BOT_TOKEN);
   }
 });
+
+const hour = 3_600_000;
+const start = Date.UTC(2026, 11, 30, 6, 52, 37);
+const inbound = (at) => ({
+  from_user_id: "owner",
+  message_type: 1,
+  create_time_ms: at,
+  context_token: "ctx-" + at,
+});
+
+function clockAndUpstream(t) {
+  let now = start;
+  t.mock.method(Date, "now", () => now);
+  const sent = [];
+  const replies = [{ msgs: [inbound(start)], get_updates_buf: "cursor" }];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (url.endsWith("/getupdates")) {
+      const reply = replies.shift();
+      if (reply instanceof Error) throw reply;
+      return Response.json(reply ?? { ret: 0, msgs: [] });
+    }
+    assert.ok(url.endsWith("/sendmessage"));
+    sent.push(body.msg);
+    return Response.json(sent.length === 2 ? { ret: -2 } : { ret: 0 });
+  });
+  return {
+    sent,
+    replies,
+    at: (h) => {
+      now = start + h * hour;
+    },
+  };
+}
+
+test("按本人消息的绝对时间提醒四次，重复触发、对象重建、发送拒收均不补发", async (t) => {
+  const { sent, at } = clockAndUpstream(t);
+  const session = account();
+  await session.tick();
+  assert.equal(session.status().nextReminder, start + 20 * hour);
+  at(19.99);
+  await session.tick();
+  assert.equal(sent.length, 0);
+  for (const h of [20, 21, 22, 23]) {
+    at(h);
+    await Promise.all([session.tick(), session.tick()]);
+    await new Account(session.kv, env).tick();
+    assert.equal(sent.length, h - 19);
+    assert.equal(sent.at(-1).context_token, "ctx-" + start);
+    assert.match(sent.at(-1).item_list[0].text_item.text, new RegExp(24 - h + " 小时"));
+  }
+  at(24);
+  await session.tick();
+  assert.equal(session.status().nextReminder, null);
+  assert.equal(sent.length, 4);
+});
+
+test("到点先同步，忽略群聊、他人、机器人和旧消息，回复后自动重新计时", async (t) => {
+  const { sent, at, replies } = clockAndUpstream(t);
+  const session = account();
+  await session.tick();
+  at(20);
+  const other = inbound(start + 19 * hour);
+  replies.push({
+    msgs: [
+      { ...other, from_user_id: "other" },
+      { ...other, group_id: "g" },
+      { ...other, message_type: 2 },
+      inbound(start - hour),
+    ],
+  });
+  await session.tick();
+  assert.equal(sent.length, 1);
+  at(21);
+  const replyAt = start + 20.5 * hour;
+  replies.push({ msgs: [inbound(replyAt), inbound(start + 20 * hour)] });
+  await session.tick();
+  assert.equal(session.status().nextReminder, replyAt + 20 * hour);
+  assert.equal(sent.length, 1);
+  at(40.5);
+  await session.tick();
+  assert.equal(sent.at(-1).context_token, "ctx-" + replyAt);
+  assert.equal(sent.length, 2);
+});
+
+test("同步失败不发，跨过多个时段不追发，满 24 小时后仅等待新消息", async (t) => {
+  const { sent, at, replies } = clockAndUpstream(t);
+  const session = account();
+  await session.manage("refresh");
+  at(20);
+  replies.push({ ret: -2 }, new Error("offline"));
+  await assert.rejects(session.tick());
+  await assert.rejects(session.tick());
+  at(22.25);
+  await session.tick();
+  assert.equal(sent.length, 1);
+  at(24);
+  await session.tick();
+  assert.equal(sent.length, 1);
+  at(25);
+  replies.push({ msgs: [inbound(start + 25 * hour)] });
+  await session.tick();
+  assert.equal(session.status().nextReminder, start + 45 * hour);
+});
+
+test("自动同步不切换待生效的绑定，不打断扫码，也不把主动推送当作用户回复", async (t) => {
+  const { at, replies, sent } = clockAndUpstream(t);
+  const session = account();
+  session.kv.put("pending", { encrypted: true });
+  session.kv.put("challenge", { encrypted: true });
+  await session.tick();
+  at(10);
+  await session.deliver("ordinary notification");
+  assert.equal(session.status().nextReminder, start + 20 * hour);
+  assert.equal(session.status().pending, true);
+  assert.ok(session.kv.get("challenge"));
+  at(20);
+  replies.push({ msgs: [{ ...inbound(start + 19 * hour), context_token: undefined }] });
+  await session.tick();
+  assert.equal(session.status().nextReminder, start + 39 * hour);
+  assert.equal(sent.length, 1);
+  assert.equal((await session.active()).context, "ctx-" + start);
+});
